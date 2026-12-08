@@ -58,18 +58,19 @@ Do this after the mode is chosen, before further research, planning, code change
    b. otherwise, if a transcript whose key equals the current branch name exists → continue it by default;
    c. otherwise, including detached HEAD, don't guess: tell the user that no transcript was found for the current branch, mention that the list can be used to continue an existing one, and ask whether to create a new one and under which name (suggest the branch name, or a short task name when the branch doesn't describe the task). Wait for the answer.
 3. If the chosen transcript exists:
-   a. read the digest `<key>.digest.md` first (it lies next to the transcript, in the directory printed by `list`): a one-line-per-event map of the active events with their IDs. If it is missing, run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py digest`;
-   b. run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py context` and read the output as your primary context;
-   c. use the IDs from the digest and the context to read the underlying source events via `show --event E001`; for a plan with deltas, read the base plan and every delta that applies to it. The digest line and the context output are a pointer and a trimmed excerpt (long `context` sections show only the latest entries in full; older ones are one-liners or a count line), not a substitute for the full text of requirements;
-   d. for older records with no supersede links, don't assume the decision still holds automatically: cross-check the user's latest input and the current code, reading `show --type user-request,user-addition,user-decision,decision,plan` or the whole transcript if needed;
-   e. run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py resume` to set the status back to "in progress".
+   a. start the briefing by reading the digest `<key>.digest.md` first (it lies next to the transcript, in the directory printed by `list`): a one-line-per-event map of the active events with their IDs. If it is missing, run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py digest`;
+   b. check `git status --short --branch`. On the saved checkout, if the digest's HEAD is an ancestor of the current HEAD (`git merge-base --is-ancestor <saved-head> HEAD`), inspect `git log --oneline <saved-head>..HEAD`. If the checkout changed, the saved HEAD is missing, or history was rewritten, check recent history on the current checkout and use `git show <sha>` for relevant recorded commits. Do this before `resume` refreshes the snapshot;
+   c. run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py context` and read the output as your primary context;
+   d. use the IDs from the digest and the context to read the underlying source events via `show --event E001`; for a plan with deltas, read the base plan and every delta that applies to it. The digest line and the context output are a pointer and a trimmed excerpt (long `context` sections show only the latest entries in full; older ones are one-liners or a count line), not a substitute for the full text of requirements;
+   e. for older records with no supersede links, don't assume the decision still holds automatically: cross-check the user's latest input and the current code, reading `show --type user-request,user-addition,user-decision,decision,plan` or the whole transcript if needed;
+   f. run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py resume` to set the status back to "in progress".
 4. If it doesn't exist, run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py init --task "<short task title>" --name <key>`.
 5. Record the current user message as a `user-request` event for a new transcript, or `user-addition` with `--actor user` when continuing an existing one.
 6. Only then move on to the rest of the work.
 
 Reading this `SKILL.md`, `list`, the first `show`/`context` call, and `init` when needed are bootstrap actions; the results are not recorded after the fact, because reliable recording isn't possible before the transcript is found or created. Everything after that is recorded in real time, in order.
 
-The digest is a derived artifact, not the source of truth. It's built by deterministic parsing of already-recorded events (no LLM summarization) and is regenerated automatically after every `init`, `append`, `resume`, and `finish`; `digest` rebuilds it manually without any risk of losing data — the full transcript is never changed by it. When in doubt or in case of a mismatch, trust the full transcript over the digest. Never run `digest` as a routine step.
+The digest is a derived artifact, not the source of truth. It's built by deterministic parsing of already-recorded events and local Git metadata (no LLM summarization) and is regenerated automatically after every `init`, `append`, `resume`, and `finish`; `digest` rebuilds it manually without any risk of losing data — the full transcript is never changed by it. When in doubt or in case of a mismatch, trust the full transcript over the digest. Never run `digest` as a routine step.
 
 When creating a transcript, pass a short task title to `init --task`; save the full original request once, in a `user-request` event.
 
@@ -85,7 +86,7 @@ Record:
 - the final plan and every later plan change;
 - every file change, with paths, symbols, and diff;
 - checks actually performed and their outcome, significant errors and blockers;
-- branch creation, commits, pushes, PRs, and external changes, with an identifier and a confirmed outcome.
+- branch creation, commits, pushes, PRs, and external changes, with an identifier and a confirmed outcome. Include the full Git SHA in each `commit` event so the digest can link it back to Git.
 
 Record each fact once, choosing the most precise type:
 - an ordinary search/read → `research` with the finding and its source (path/symbol/line or URL), only when it's material to the task;
@@ -223,7 +224,7 @@ Regenerate the repository's index (`INDEX.md` in the repository's transcript dir
 python3 ~/.local/share/skills/stenographer/scripts/stenographer.py index
 ```
 
-Resume work on an existing transcript after reading it fully:
+Resume work on an existing transcript after the startup briefing:
 
 ```bash
 python3 ~/.local/share/skills/stenographer/scripts/stenographer.py resume

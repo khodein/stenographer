@@ -454,6 +454,29 @@ class CommandsTest(BaseCase):
         self.assertIn('Status: `in progress`', self.log.read_text())
         self.run_cli('finish', '--status', '  ', ok=False)
 
+    def test_digest_resolves_recorded_commits_and_preserves_checkout_snapshot_until_resume(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.repo, text=True).strip()
+
+        digest = self.log.with_name('test.digest.md')
+        self.assertIn('HEAD: _unavailable_', digest.read_text())
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '--allow-empty', '-m', 'Task implementation')
+        saved_head = git('rev-parse', 'HEAD')
+        self.run_cli('append', '--type', 'commit', '--title', 'Implemented task',
+                     '--body', saved_head[:10])
+        self.assertIn(f'- `{saved_head}` · E001 · Task implementation', digest.read_text())
+
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+            'commit', '--allow-empty', '-m', 'Unrecorded follow-up')
+        live_head = git('rev-parse', 'HEAD')
+        self.assertIn(f'HEAD: `{saved_head}`', digest.read_text())
+        self.run_cli('resume')
+        snapshot = digest.read_text()
+        self.assertIn(f'HEAD: `{live_head}`', snapshot)
+        self.assertIn(f'- `{saved_head}` · E001 · Task implementation', snapshot)
+        self.assertNotIn('Unrecorded follow-up', snapshot)
+
     def test_digest_is_created_and_updated_automatically(self):
         digest = self.log.with_name('test.digest.md')
         self.assertIn('Context check', digest.read_text())

@@ -52,6 +52,8 @@ DIGEST_SECTIONS = ("question", "next-step")
 DIGEST_RECENT_TYPES = ("verification", "error")
 DIGEST_RECENT_LIMIT = 5
 DIGEST_TITLE_LIMIT = 120
+DIGEST_COMMIT_LIMIT = 10
+COMMIT_HASH_RE = re.compile(r"\b[0-9a-f]{7,64}\b", re.IGNORECASE)
 # Only the latest events are listed one by one; older ones are folded into one line per branch
 # segment, except the types that are always needed to restore the context.
 DIGEST_RECENT_EVENTS = 80
@@ -369,7 +371,44 @@ def digest_path_for(path: Path) -> Path:
     return path.with_name(f"{path.stem}.digest.md")
 
 
-def build_digest(content: str, repository: str, key: str) -> str:
+def digest_git_lines(events: list[dict]) -> list[str]:
+    branch = current_branch()
+    try:
+        head = run_git("rev-parse", "--verify", "HEAD")
+    except RuntimeError:
+        head = ""
+
+    lines = ["## Git snapshot", "", f"- Checkout: `{branch}`"]
+    lines.append(f"- HEAD: `{head}`" if head else "- HEAD: _unavailable_")
+    lines.extend(["", "### Recorded task commits", ""])
+    commits = {}
+    seen_refs = set()
+    for event in reversed(events):
+        if event["type"] != "commit":
+            continue
+        for ref in COMMIT_HASH_RE.findall(event["block"]):
+            if ref in seen_refs:
+                continue
+            seen_refs.add(ref)
+            try:
+                entry = run_git("show", "-s", "--no-show-signature", "--format=%H%x09%s", f"{ref}^{{commit}}", "--")
+            except RuntimeError:
+                continue
+            sha, _, subject = entry.partition("\t")
+            if not sha.startswith(ref.lower()):
+                continue
+            subject = subject.strip()
+            if any(pattern.search(subject) for pattern in SECRET_PATTERNS):
+                subject = "[redacted]"
+            if len(subject) > DIGEST_TITLE_LIMIT:
+                subject = subject[:DIGEST_TITLE_LIMIT - 1] + "…"
+            commits.setdefault(sha, f"- `{sha}` · {event['id']} · {subject}")
+            if len(commits) == DIGEST_COMMIT_LIMIT:
+                return lines + list(commits.values())
+    return lines + (list(commits.values()) or ["_none available locally_"])
+
+
+def build_digest(content: str, repository: str, key: str, *, include_git: bool = False) -> str:
     status = read_field(content, "Status")
     created = read_field(content, "Created")
     updated = read_field(content, "Updated")
@@ -426,9 +465,11 @@ def build_digest(content: str, repository: str, key: str) -> str:
         "",
         task,
         "",
-        "## Affected files",
-        "",
     ]
+    if include_git:
+        lines.extend(digest_git_lines(active))
+        lines.append("")
+    lines.extend(["## Affected files", ""])
     if files:
         lines.extend(f"- `{item}`" for item in files)
     else:
@@ -619,7 +660,7 @@ def command_context() -> int:
 
 def write_digest(path: Path, content: str, repository: str, key: str) -> Path:
     digest_file = digest_path_for(path)
-    digest = build_digest(content, repository, key)
+    digest = build_digest(content, repository, key, include_git=True)
     lock_file = with_lock(digest_file)
     try:
         atomic_write(digest_file, digest)
