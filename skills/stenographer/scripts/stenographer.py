@@ -65,6 +65,7 @@ CONTEXT_TITLE_ENTRIES = 60
 
 # Transcript key chosen with --name; None means "use the current branch".
 TRANSCRIPT_KEY: Optional[str] = None
+ORCHESTRATION_LOG: Optional[str] = None
 
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
@@ -146,7 +147,18 @@ def transcript_path() -> tuple[Path, Path, str, str]:
     else:
         repository_root = Path(run_git("rev-parse", "--show-toplevel")).resolve()
         repository, key = repository_root.name, validate_key(TRANSCRIPT_KEY)
-    path = transcripts_root() / safe_name(repository) / f"{safe_name(key)}.md"
+    directory = transcripts_root() / safe_name(repository)
+    if ORCHESTRATION_LOG is not None:
+        directory = directory / safe_name(key)
+        coordinator = directory / "orchestrator.md"
+        if coordinator.is_file():
+            stored_key = read_field(coordinator.read_text(encoding="utf-8"), "Key")
+            if stored_key != key:
+                raise RuntimeError(f"Orchestration directory belongs to {stored_key!r}")
+        elif ORCHESTRATION_LOG != "orchestrator":
+            raise RuntimeError("Initialize the orchestrator transcript first")
+        return directory / f"{ORCHESTRATION_LOG}.md", repository_root, repository, key
+    path = directory / f"{safe_name(key)}.md"
     return path, repository_root, repository, key
 
 
@@ -691,10 +703,12 @@ def repository_transcripts_dir() -> tuple[str, Path]:
     return repository, transcripts_root() / safe_name(repository)
 
 
-def command_list() -> int:
+def command_list(orchestrate: bool = False) -> int:
     repository, repo_dir = repository_transcripts_dir()
     entries = []
-    for transcript_file in repo_dir.glob("*.md") if repo_dir.exists() else ():
+    pattern = "*/orchestrator.md" if orchestrate else "*.md"
+    selector = "--name <key> --orchestrate" if orchestrate else "--name <key>"
+    for transcript_file in repo_dir.glob(pattern):
         if transcript_file.name == "INDEX.md" or transcript_file.name.endswith(".digest.md"):
             continue
         content = transcript_file.read_text(encoding="utf-8")
@@ -713,9 +727,9 @@ def command_list() -> int:
             )
         )
     if not entries:
-        print(f"No transcripts for repository {repository}. Create one with `init --task \"...\" [--name <key>]`")
+        print(f"No transcripts for repository {repository}. Create one with `init --task \"...\" {selector}`")
         return 0
-    print(f"Transcripts of repository {repository} in {repo_dir} (newest first). Continue one by passing --name <key> to every command:")
+    print(f"Transcripts of repository {repository} in {repo_dir} (newest first). Continue one by passing {selector} to every command:")
     print()
     print("| Key | Status | Updated | Branches | Task |")
     print("| --- | --- | --- | --- | --- |")
@@ -804,14 +818,51 @@ def command_init(task: str) -> int:
     return 0
 
 
-def last_turn_usage() -> Optional[str]:
-    """Sums the tokens of AI responses after the last user message from the Claude Code session transcript."""
+def newest_session(sessions: list[Path]) -> Optional[Path]:
+    existing = [path for path in sessions if path.is_file()]
+    return max(existing, key=lambda item: item.stat().st_mtime, default=None)
+
+
+def claude_session_path() -> Optional[Path]:
     project_dir = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
-    sessions = sorted(project_dir.glob("*.jsonl"), key=lambda item: item.stat().st_mtime, reverse=True)
-    if not sessions:
+    return newest_session(list(project_dir.glob("*.jsonl")))
+
+
+def kimi_session_path() -> Optional[Path]:
+    configured_root = os.environ.get("KIMI_CODE_HOME")
+    root = Path(configured_root).expanduser() if configured_root else Path.home() / ".kimi-code"
+    index = root / "session_index.jsonl"
+    if not index.is_file():
         return None
+    sessions = []
+    current_directory = os.path.realpath(os.getcwd())
+    for line in index.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or not record.get("sessionDir") or not record.get("workDir"):
+            continue
+        if os.path.realpath(record["workDir"]) != current_directory:
+            continue
+        session_dir = Path(record["sessionDir"]).expanduser()
+        if not session_dir.is_absolute():
+            session_dir = root / session_dir
+        sessions.append(session_dir / "agents" / "main" / "wire.jsonl")
+    return newest_session(sessions)
+
+
+def format_usage(source: str, count: int, unit: str, totals: dict[str, int]) -> str:
+    return (
+        f"Turn tokens (from the {source} session transcript, {count} {unit}): "
+        f"input {totals['input_tokens']}, cache read {totals['cache_read_input_tokens']}, "
+        f"cache write {totals['cache_creation_input_tokens']}, output {totals['output_tokens']}"
+    )
+
+
+def claude_last_turn_usage(path: Path) -> Optional[str]:
     usage_by_message: dict = {}
-    for line in sessions[0].read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         try:
             record = json.loads(line)
         except ValueError:
@@ -833,11 +884,60 @@ def last_turn_usage() -> Optional[str]:
     for usage in usage_by_message.values():
         for key in totals:
             totals[key] += usage.get(key) or 0
-    return (
-        f"Turn tokens (from the session transcript, {len(usage_by_message)} API calls): "
-        f"input {totals['input_tokens']}, cache read {totals['cache_read_input_tokens']}, "
-        f"cache write {totals['cache_creation_input_tokens']}, output {totals['output_tokens']}"
-    )
+    return format_usage("Claude Code", len(usage_by_message), "API calls", totals)
+
+
+def kimi_last_turn_usage(path: Path) -> Optional[str]:
+    usages = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("agentId") != "main":
+            continue
+        if record.get("type") == "turn.prompt" and (record.get("origin") or {}).get("kind") == "user":
+            usages = []
+        elif record.get("type") == "usage.record" and record.get("usageScope") == "turn":
+            usage = record.get("usage")
+            if isinstance(usage, dict):
+                usages.append(usage)
+    if not usages:
+        return None
+    totals = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+    keys = {
+        "input_tokens": "inputOther",
+        "cache_read_input_tokens": "inputCacheRead",
+        "cache_creation_input_tokens": "inputCacheCreation",
+        "output_tokens": "output",
+    }
+    for usage in usages:
+        for target, source in keys.items():
+            totals[target] += usage.get(source) or 0
+    return format_usage("Kimi Code", len(usages), "usage records", totals)
+
+
+def last_turn_usage(provider: str = "auto") -> Optional[str]:
+    adapters = {
+        "claude": (claude_session_path, claude_last_turn_usage),
+        "kimi": (kimi_session_path, kimi_last_turn_usage),
+    }
+    if provider != "auto" and provider not in adapters:
+        raise RuntimeError(f"Invalid usage provider {provider!r}. Choose auto, claude, or kimi")
+    if provider == "auto":
+        sessions = []
+        for name, (session_path, _) in adapters.items():
+            path = session_path()
+            if path is not None:
+                sessions.append((path.stat().st_mtime, name, path))
+        if not sessions:
+            return None
+        _, provider, path = max(sessions)
+    else:
+        path = adapters[provider][0]()
+        if path is None:
+            return None
+    return adapters[provider][1](path)
 
 
 def command_append(args: argparse.Namespace) -> int:
@@ -852,9 +952,11 @@ def command_append(args: argparse.Namespace) -> int:
             raise RuntimeError(f"--body-file path not found: {body_file}")
         args.body = body_file.read_text(encoding="utf-8").rstrip("\n")
     if args.with_usage:
-        usage_line = last_turn_usage()
+        usage_line = last_turn_usage(args.usage_provider)
         if usage_line is None:
-            raise RuntimeError("Claude Code session transcript with token usage not found")
+            raise RuntimeError(
+                f"Session transcript with token usage not found (provider: {args.usage_provider})"
+            )
         args.body = f"{args.body or ''}\n\n{usage_line}".strip()
     values = [
         args.title,
@@ -956,6 +1058,9 @@ def parser() -> argparse.ArgumentParser:
         help="Transcript key (file name) instead of the current Git branch; pass it on every command for that transcript",
     )
 
+    common.add_argument("--orchestrate", action="store_true", help="Use the task's orchestration directory")
+    common.add_argument("--agent", help="Agent log name without .md (requires --orchestrate)")
+
     show = commands.add_parser("show", parents=[common], help="Show the transcript")
     show.add_argument(
         "--type",
@@ -965,7 +1070,9 @@ def parser() -> argparse.ArgumentParser:
     show.add_argument("--event", help="Show the full event by ID, e.g. E001")
 
     init = commands.add_parser("init", parents=[common], help="Create the transcript")
-    init.add_argument("--task", required=True, help="Original task description")
+    task_source = init.add_mutually_exclusive_group(required=True)
+    task_source.add_argument("--task", help="Original task description")
+    task_source.add_argument("--task-file", type=Path, help="Read the task context from a UTF-8 Markdown file")
 
     append = commands.add_parser("append", parents=[common], help="Add an event")
     append.add_argument("--type", required=True, choices=EVENT_TYPES)
@@ -990,7 +1097,16 @@ def parser() -> argparse.ArgumentParser:
     append.add_argument(
         "--with-usage",
         action="store_true",
-        help="Append the sum of AI response tokens for the current turn to the body (from the Claude Code session transcript)",
+        help="Append the sum of AI response tokens for the current turn to the body (from the session transcript)",
+    )
+    append.add_argument(
+        "--usage-provider",
+        choices=("auto", "claude", "kimi"),
+        default=os.environ.get("STENOGRAPHER_USAGE_PROVIDER", "auto"),
+        help=(
+            "Session transcript source for --with-usage; auto selects the most recently updated "
+            "Claude Code or Kimi Code session (default: STENOGRAPHER_USAGE_PROVIDER or auto)"
+        ),
     )
     append.add_argument("--file", action="append")
     append.add_argument("--symbol", action="append")
@@ -1004,7 +1120,8 @@ def parser() -> argparse.ArgumentParser:
 
     commands.add_parser("digest", parents=[common], help="Regenerate the transcript's derived digest")
 
-    commands.add_parser("list", help="List the transcripts of the current repository (read-only)")
+    listing = commands.add_parser("list", help="List the transcripts of the current repository (read-only)")
+    listing.add_argument("--orchestrate", action="store_true", help="List the orchestration transcripts")
 
     commands.add_parser("index", help="Regenerate the current repository's transcript index")
 
@@ -1017,9 +1134,21 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
-    global TRANSCRIPT_KEY
+    global TRANSCRIPT_KEY, ORCHESTRATION_LOG
     TRANSCRIPT_KEY = getattr(args, "name", None)
+    ORCHESTRATION_LOG = None
     try:
+        if args.action != "list" and getattr(args, "orchestrate", False):
+            if TRANSCRIPT_KEY is None:
+                raise RuntimeError("--orchestrate requires an explicit --name")
+            if args.agent is not None and (
+                not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.agent)
+                or args.agent in {"orchestrator", "index"}
+            ):
+                raise RuntimeError("--agent must be a lowercase slug distinct from orchestrator and index")
+            ORCHESTRATION_LOG = args.agent or "orchestrator"
+        elif getattr(args, "agent", None) is not None:
+            raise RuntimeError("--agent requires --orchestrate")
         if args.action == "show":
             if args.types and args.event:
                 raise RuntimeError("Choose --type or --event")
@@ -1027,13 +1156,16 @@ def main() -> int:
         if args.action == "context":
             return command_context()
         if args.action == "init":
-            return command_init(args.task)
+            task = args.task_file.read_text(encoding="utf-8") if args.task_file else args.task
+            if not task.strip():
+                raise RuntimeError("Task must not be empty")
+            return command_init(task)
         if args.action == "append":
             return command_append(args)
         if args.action == "digest":
             return command_digest()
         if args.action == "list":
-            return command_list()
+            return command_list(args.orchestrate)
         if args.action == "index":
             return command_index()
         if args.action == "resume":
@@ -1041,7 +1173,7 @@ def main() -> int:
         if args.action == "finish":
             return command_finish(args.status)
         raise RuntimeError(f"Unknown command: {args.action}")
-    except RuntimeError as error:
+    except (RuntimeError, OSError, UnicodeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

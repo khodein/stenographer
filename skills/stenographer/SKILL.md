@@ -1,6 +1,6 @@
 ---
 name: stenographer
-description: "Maintains a complete real-time transcript for the current task (stored under an explicit name, by default the current Git branch), recording verbatim user messages and visible AI responses, decisions, changes, checks, and external operations, without process noise or duplicates. Off by default: run only on the user's explicit request, and don't ask about it in advance."
+description: "Maintains a complete real-time transcript for the current task (stored under an explicit name, by default the current Git branch), recording verbatim user messages and visible AI responses, decisions, changes, checks, and external operations, without process noise or duplicates. Supports an explicit orchestration mode with separate agent logs. Off by default: run only on the user's explicit request, and don't ask about it in advance."
 ---
 
 # Task Stenographer
@@ -31,11 +31,18 @@ Details of `--supersedes`/ID semantics for existing records, the exact `--symbol
 
 The stenographer is off by default. Don't ask about it before a task and don't run any stenographer command until the user explicitly enables it (by invoking the skill, "keep a transcript", etc.). No instruction means off.
 
+- Explicit enablement is the user's permission to create and write the transcript: don't ask for separate consent.
 - The choice holds for the whole current task: follow-ups, new stages, resuming after a pause, or restoring context don't require enabling again. Carry the mode through task handoffs. For a genuinely new, independent task the mode is off again, unless the user set the mode for the whole session or some other explicit scope.
 - While off, don't read or modify the transcript, and don't run `show`, `context`, `list`, `init`, `resume`, `append`, `digest`, `index`, or `finish`. A direct request to work with an old transcript authorizes only that specific work, not recording the current task.
 - If the user changes their choice mid-task, apply it immediately. After disabling, don't run even the closing commands. After enabling, start recording from that point — don't reconstruct missed events from memory; note the user's request and mark where recording begins.
 
 The rest of this skill applies only while the stenographer is enabled. An existing transcript or an "in progress" status do not substitute for the user's choice.
+
+## Choosing the mode
+
+- On an explicit request to enable orchestration, follow [orchestration.md](orchestration.md) for startup and delegation.
+- When launched as a worker by an active stenographer orchestrator, follow the worker section of [orchestration.md](orchestration.md) and open the assigned document first. This handoff carries the current task's enablement.
+- For ordinary recording, use the startup below. Both modes use the event, content, and response rules in this skill. Orchestration uses the transcript selectors and completion sequence from its own guide.
 
 ## Choosing the transcript
 
@@ -48,7 +55,7 @@ A transcript belongs to a task, not to a branch: one task can span several branc
 - A key must be a single line, must not start with `.`, contain `..` or a backslash, end with `.digest`, or be `INDEX`. Names that differ only by case are treated as the same name, so are `a/b` and `a__b`.
 - `init --name X` on an existing `X` succeeds only with the same task (idempotent); a different task is rejected so a new task never ends up in someone else's transcript. Don't work around the error: continue the existing transcript or pick another name.
 
-## Startup after the user agrees
+## Startup after explicit enablement
 
 Do this after the mode is chosen, before further research, planning, code changes, or external actions:
 
@@ -56,7 +63,8 @@ Do this after the mode is chosen, before further research, planning, code change
 2. Run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py list` from the working repository to see the existing transcripts, without printing any transcript. Then pick the key:
    a. the user named a transcript or the task clearly continues one from the list → use that key;
    b. otherwise, if a transcript whose key equals the current branch name exists → continue it by default;
-   c. otherwise, including detached HEAD, don't guess: tell the user that no transcript was found for the current branch, mention that the list can be used to continue an existing one, and ask whether to create a new one and under which name (suggest the branch name, or a short task name when the branch doesn't describe the task). Wait for the answer.
+   c. otherwise, on a named branch, choose the current branch name and create a new transcript without asking;
+   d. otherwise, in detached HEAD, ask only for the new transcript's name, not for permission to record.
 3. If the chosen transcript exists:
    a. start the briefing by reading the digest `<key>.digest.md` first (it lies next to the transcript, in the directory printed by `list`): a one-line-per-event map of the active events with their IDs. If it is missing, run `python3 ~/.local/share/skills/stenographer/scripts/stenographer.py digest`;
    b. check `git status --short --branch`. On the saved checkout, if the digest's HEAD is an ancestor of the current HEAD (`git merge-base --is-ancestor <saved-head> HEAD`), inspect `git log --oneline <saved-head>..HEAD`. If the checkout changed, the saved HEAD is missing, or history was rewritten, check recent history on the current checkout and use `git show <sha>` for relevant recorded commits. Do this before `resume` refreshes the snapshot;

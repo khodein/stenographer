@@ -783,5 +783,80 @@ class WithUsageTest(BaseCase):
         self.assertIn('Turn tokens', self.run_cli('show', '--event', 'E002'))
 
 
+class KimiWithUsageTest(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.kimi_home = self.root / 'kimi-home'
+        self.env['KIMI_CODE_HOME'] = str(self.kimi_home)
+        self.sessions = self.kimi_home / 'sessions' / 'workspace'
+        self.sessions.mkdir(parents=True)
+        self.index = self.kimi_home / 'session_index.jsonl'
+        self.session_number = 0
+
+    def write_session(self, records, work_dir=None):
+        self.session_number += 1
+        session_dir = self.sessions / f'session-{self.session_number}'
+        wire = session_dir / 'agents' / 'main' / 'wire.jsonl'
+        wire.parent.mkdir(parents=True)
+        wire.write_text('\n'.join(json.dumps(record) for record in records))
+        with self.index.open('a') as index:
+            index.write(json.dumps({
+                'sessionId': session_dir.name,
+                'sessionDir': str(session_dir),
+                'workDir': work_dir or os.path.realpath(self.repo),
+            }) + '\n')
+        return wire
+
+    @staticmethod
+    def prompt(text='question'):
+        return {'type': 'turn.prompt', 'agentId': 'main', 'input': [{'type': 'text', 'text': text}],
+                'origin': {'kind': 'user'}}
+
+    @staticmethod
+    def usage(inp, out, cache_read=0, cache_write=0, scope='turn', agent='main'):
+        return {'type': 'usage.record', 'agentId': agent, 'usageScope': scope,
+                'usage': {'inputOther': inp, 'output': out,
+                          'inputCacheRead': cache_read, 'inputCacheCreation': cache_write}}
+
+    def append_response(self, *args, ok=True):
+        return self.run_cli('append', '--type', 'agent-response', '--actor', 'Kimi', '--title', 'Answer',
+                            '--body', 'Final answer', '--with-usage', *args, ok=ok)
+
+    def test_sums_only_current_turn_and_ignores_other_usage_records(self):
+        self.write_session([
+            self.prompt('old question'),
+            self.usage(1000, 1000, 1000, 1000),
+            self.prompt('current question'),
+            self.usage(2, 10, 100, 20),
+            self.usage(900, 900, scope='compaction'),
+            self.usage(900, 900, agent='agent-0'),
+            {'type': 'context.append_loop_event', 'agentId': 'main',
+             'event': {'type': 'step.end', 'usage': {'inputOther': 900, 'output': 900}}},
+            self.usage(3, 30, 200),
+        ])
+        self.append_response()
+        shown = self.run_cli('show', '--event', 'E001')
+        self.assertIn('Kimi Code session transcript, 2 usage records', shown)
+        self.assertIn('input 5, cache read 300, cache write 20, output 40', shown)
+
+    def test_uses_newest_session_for_current_working_directory(self):
+        other = self.write_session([self.prompt(), self.usage(900, 900)],
+                                   work_dir=str(self.root / 'other'))
+        old = self.write_session([self.prompt(), self.usage(100, 100)])
+        os.utime(other, (1, 1))
+        os.utime(old, (1, 1))
+        self.write_session([self.prompt(), self.usage(7, 9)])
+        self.append_response('--usage-provider', 'kimi')
+        self.assertIn('input 7, cache read 0, cache write 0, output 9',
+                      self.run_cli('show', '--event', 'E001'))
+
+    def test_missing_kimi_usage_is_an_error_and_does_not_write(self):
+        self.write_session([self.prompt('only a question')])
+        before = self.log.read_bytes()
+        result = self.append_response('--usage-provider', 'kimi', ok=False)
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertNotIn('Turn tokens', self.run_cli('show'))
+
+
 if __name__ == '__main__':
     unittest.main()
