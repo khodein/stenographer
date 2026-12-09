@@ -58,11 +58,21 @@ mkdir -p ~/.codex/skills
 ln -s ~/.local/share/skills/stenographer ~/.codex/skills/stenographer
 ```
 
-Restart your agent, or start a new task, after installation. If you only use one of these agents, skip the other symlink.
+To enable the dedicated orchestration command, link the optional skill for your agent as well.
+
+```bash
+# Claude Code
+ln -s "$PWD/stenographer/skills/stenographer-orchestrate" ~/.claude/skills/stenographer-orchestrate
+
+# Codex
+ln -s "$PWD/stenographer/skills/stenographer-orchestrate" ~/.codex/skills/stenographer-orchestrate
+```
+
+Restart your agent or start a new task after installation. Use the symlinks for the agents you run.
 
 ## Usage
 
-Invoke the skill explicitly with `$stenographer` (Codex) or by name (Claude Code), or add a project instruction requiring it before work in Git repositories. It is off by default: the agent never asks in advance and records only after you enable it for the task. Run every command below from the Git repository whose transcripts you want to use.
+Invoke the skill explicitly with `$stenographer` (Codex) or by name (Claude Code). Recording is off by default and starts when you enable it for the task. Run every command below from the Git repository whose transcripts you want to use.
 
 ```bash
 python3 ~/.local/share/skills/stenographer/scripts/stenographer.py show
@@ -81,9 +91,35 @@ python3 ~/.local/share/skills/stenographer/scripts/stenographer.py finish
 - `list` prints the repository's transcripts (key, status, last update, branches, task) so you can pick one to continue. Pass `--name <key>` to every command to work with a transcript other than the one named after the current branch; `init` refuses a name already taken by a different task.
 - `<key>.digest.md` is a derived, token-cheap map of the transcript: one line per active event (`E012 · 10-16 10:58 · decision · title`; beyond the latest 80, older events are folded into one summary line per branch segment, so the digest stays small even for long tasks), so an agent can scan it and open only the events it needs with `show --event`. It is updated automatically after every `init`, `append`, `resume`, and `finish`; `digest` rebuilds it manually.
 - When resuming, read the digest before running `resume`. Its Git snapshot shows the checkout and saved HEAD, plus up to 10 commits referenced by active `commit` events and resolved in local Git, with their event IDs and Git subjects. Compare the saved HEAD with the current checkout and check the working tree for changes since the snapshot. Record full commit SHAs in `commit` events on any task branch.
-- `index` regenerates a repository-wide `INDEX.md` listing every stored transcript with its status.
+- `index` regenerates a repository-wide `INDEX.md` for standard transcripts. Use `list --orchestrate` to discover orchestration sessions.
 
-See `skills/stenographer/SKILL.md` for the full agent-facing rules (what to record, what to skip, content conventions) and `skills/stenographer/reference.md` for the `--supersedes`/ID semantics, `--symbol`/diff conventions for `code-change`, and fully worked `append` examples.
+See the [skill instructions](skills/stenographer/SKILL.md) and [CLI reference](skills/stenographer/reference.md) for recording rules and worked examples.
+
+### Orchestration
+
+Invoke `$stenographer-orchestrate` in Codex or ask your agent explicitly to enable orchestration for the task. The coordinator records delegation and verified results in `orchestrator.md`. Each worker records its own activity in a separate log. The files and their digests live under `transcripts/<repository>/<key>/`.
+
+```bash
+stenographer_cli=~/.local/share/skills/stenographer/scripts/stenographer.py
+python3 "$stenographer_cli" init --name my-task --orchestrate --task "Task description"
+python3 "$stenographer_cli" init --name my-task --orchestrate --agent worker-one --task-file /tmp/worker-task.md
+python3 "$stenographer_cli" show --name my-task --orchestrate --agent worker-one
+python3 "$stenographer_cli" list --orchestrate
+```
+
+Use the [worker task template](skills/stenographer/assets/agent-task.md) to prepare the UTF-8 Markdown file passed to `--task-file`. Pass `--name <key> --orchestrate` on every operation targeting a specific orchestration log. Add `--agent <slug>` to target the worker's log. See the [orchestration workflow](skills/stenographer/orchestration.md) for handoff and completion steps.
+
+### Token usage
+
+Add `--with-usage` to `append` to attach the latest turn's input, cache read, cache write, and output token totals from a local Claude Code or Kimi Code session.
+
+```bash
+python3 ~/.local/share/skills/stenographer/scripts/stenographer.py append \
+  --type agent-response --title "Task complete" --body-file /tmp/final-response.md \
+  --with-usage --usage-provider kimi
+```
+
+The provider defaults to `auto`, which selects the most recently updated supported session for the working directory. Set `--usage-provider claude` or `--usage-provider kimi` when using both agents in the same repository. You can also set the default with `STENOGRAPHER_USAGE_PROVIDER`. If token data is unavailable, the append fails and you can retry it without `--with-usage`.
 
 ## Requirements
 
