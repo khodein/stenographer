@@ -1,10 +1,10 @@
 ---
 name: stenographer-orchestrate
-description: По явной команде пользователя запускает стенографер сразу в режиме оркестрации с главным журналом и журналами исполнителей.
+description: On explicit request, enable Stenographer in orchestration mode with a coordinator log and separate worker logs.
 ---
 
-# Стенографер в режиме оркестрации
+# Stenographer in orchestration mode
 
-Явный вызов `$stenographer-orchestrate` включает стенографер в режиме оркестрации для текущей задачи. Используй указанный пользователем ключ задачи, если он задан.
+Invoke `$stenographer-orchestrate` to enable orchestration for the current task. Use the task key supplied by the user, if any.
 
-Прочитай полностью [правила стенографера](~/.local/share/skills/stenographer/SKILL.md), затем [инструкцию режима оркестрации](~/.local/share/skills/stenographer/orchestration.md). Выполни старт из раздела «Оркестратор» до дальнейшей работы над задачей. При делегировании передавай исполнителям отдельные журналы по этой инструкции.
+Read the full [Stenographer rules](~/.local/share/skills/stenographer/SKILL.md) and [orchestration workflow](~/.local/share/skills/stenographer/orchestration.md). Follow the startup steps in the Orchestrator section before working on the task. When delegating, assign each worker a separate log as described in that workflow.

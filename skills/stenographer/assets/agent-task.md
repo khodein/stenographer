@@ -1,21 +1,21 @@
-<Краткое название подзадачи>
+<Short subtask title>
 
-### Контекст
+### Context
 
-<Цель общей задачи и информация, необходимая исполнителю>
+<Overall goal and information the worker needs>
 
-### Задача
+### Task
 
-<Поручение и ожидаемый результат>
+<Assignment and expected result>
 
-### Связанные файлы
+### Related files
 
-<Пути и назначение каждого файла>
+<Paths and purpose of each file>
 
-### Ограничения
+### Constraints
 
-<Границы работы, допустимые действия и пересечения с другими агентами>
+<Scope, authorized actions, and areas shared with other agents>
 
-### Критерии готовности
+### Completion criteria
 
-<Результат и проверки, которые нужно вернуть оркестратору>
+<Result and verification to report to the orchestrator>

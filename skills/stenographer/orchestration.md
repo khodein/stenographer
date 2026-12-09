@@ -1,25 +1,25 @@
-# Режим оркестрации
+# Orchestration mode
 
-Режим включается по явному запросу, например «Включи стенографер в режиме оркестрации для ZOOZ-1234». Используй полный вызов скрипта из `SKILL.md` из рабочего репозитория.
+Enable this mode only on explicit request, for example “Enable Stenographer in orchestration mode for ZOOZ-1234.” Use the full script invocation from `SKILL.md` and run commands from the working repository.
 
 ```text
-transcripts/<репозиторий>/<название-задачи>/
+transcripts/<repository>/<task-key>/
   orchestrator.md
   sunny-agent.md
 ```
 
-Скрипт также поддерживает отдельный дайджест для каждого журнала. Название папки берётся из `--name` по обычным правилам ключа.
+Each log can have its own digest. The directory name comes from `--name` and follows the standard task key rules.
 
-## Оркестратор
+## Orchestrator
 
-1. Определи ключ задачи из запроса, при отсутствии ключа используй имя текущей ветки. При восстановлении контекста найди задачу через `list --orchestrate`. Для новой задачи выполни `init --name <ключ> --orchestrate --task "<краткое название>"`. Для продолжения прочитай нужные события через `context` и `show`, затем выполни `resume`. Запиши запрос пользователя как `user-request` или `user-addition`. На каждой операции с главным журналом передавай `--name <ключ> --orchestrate`.
-2. Перед запуском исполнителя выбери уникальное имя вроде `sunny-agent`. Заполни [шаблон](assets/agent-task.md) во временном UTF-8-файле. Укажи только необходимый контекст, выданные полномочия, связанные файлы и критерии готовности. Создай журнал командой `init --name <ключ> --orchestrate --agent <имя> --task-file <путь-к-шаблону-с-подзадачей>`. Сохрани абсолютный путь, напечатанный скриптом.
-3. Запусти исполнителя через доступный инструмент запуска агентов. В инструкции запуска укажи, что стенографер включён для этой подзадачи, передай абсолютные пути к `SKILL.md`, журналу и рабочему репозиторию, а также ключ задачи и имя агента. Попроси первым открыть назначенный журнал и выполнить раздел «Исполнитель». В главном журнале зафиксируй делегирование со ссылкой на файл исполнителя.
-4. После сигнала `finish` или финального ответа агента открой его журнал через `show --name <ключ> --orchestrate --agent <имя>`. Проверь статус и итоговую запись относительно критериев готовности. При прерывании, отсутствии итога или расхождении статусов зафиксируй фактическое состояние и реши, требуется ли продолжение. Запиши в `orchestrator.md` выводы, подтверждённые результаты, значимые ограничения и ссылку на журнал агента. Передавай результаты дальше в пределах поручения пользователя.
-5. Если задача продолжается, оставь главный журнал в работе. Перед завершением запиши финальный ответ по правилам `SKILL.md`, затем выполни `finish --name <ключ> --orchestrate`.
+1. Use the task key from the request or the current branch name if the user did not supply a key. To recover context, find the task with `list --orchestrate`. For a new task, run `init --name <key> --orchestrate --task "<short title>"`. To continue, read the relevant events with `context` and `show`, then run `resume`. Record the user's request as a `user-request` or `user-addition` event. Pass `--name <key> --orchestrate` on every operation targeting the coordinator log.
+2. Before starting a worker, choose a unique name such as `sunny-agent`. Fill in the [template](assets/agent-task.md) in a temporary UTF-8 file. Include only the context, permissions, related files, and completion criteria the worker needs. Create the log with `init --name <key> --orchestrate --agent <name> --task-file <task-file-path>`. Save the absolute path printed by the script.
+3. Start the worker with the available agent tool. State that Stenographer is enabled for the subtask. Provide the absolute paths to `SKILL.md`, the worker log, and the working repository, along with the task key and worker name. Ask the worker to open its assigned log first and follow the Worker section. Record the delegation in the coordinator log with a link to the worker log.
+4. After the worker signals `finish` or sends its final response, open its log with `show --name <key> --orchestrate --agent <name>`. Check the status and final entry against the completion criteria. If the worker was interrupted, the result is missing, or the statuses disagree, record the actual state and decide whether work needs to continue. Record findings, verified results, significant constraints, and a link to the worker log in `orchestrator.md`. Share results within the scope of the user's request.
+5. Keep the coordinator log active while the task is ongoing. At completion, record the final response according to `SKILL.md`, then run `finish --name <key> --orchestrate`.
 
-## Исполнитель
+## Worker
 
-1. Открой переданный журнал и прочитай поручение целиком, затем прочитай `SKILL.md` и эти инструкции. Работай из переданного рабочего репозитория. Журнал уже создан оркестратором. На каждой операции передавай `--name <ключ> --orchestrate --agent <имя>`. Используй только свой журнал для записи. При возобновлении завершённой или заблокированной подзадачи сначала выполни `resume` с теми же параметрами.
-2. Выполни поручение и веди журнал в реальном времени по общим правилам стенографера. Уточнения от оркестратора фиксируй с его авторством. Если задача выходит за согласованные границы, верни оркестратору конкретный блокер.
-3. Добавь финальный `agent-response` с результатом, файлами, проверками и оставшимися блокерами. Выполни `finish` с теми же параметрами и `--status done` или `--status blocked`. После успешной записи верни оркестратору финальное сообщение `finish` со статусом и абсолютным путём к журналу. Если запись завершения не удалась, сообщи оркестратору об ошибке и фактическом состоянии.
+1. Open your assigned log and read the full assignment, then read `SKILL.md` and these instructions. Work from the repository provided by the orchestrator. The orchestrator has already created your log. Pass `--name <key> --orchestrate --agent <name>` on every operation and write only to your assigned log. Before continuing a completed or blocked subtask, run `resume` with the same options.
+2. Complete the assignment and record events as they happen, following the general Stenographer rules. Attribute clarifications to the orchestrator. If a task exceeds the authorized scope, report the specific blocker to the orchestrator.
+3. Add a final `agent-response` event with the result, files, verification, and any remaining blockers. Run `finish` with the same options and either `--status done` or `--status blocked`. After the write succeeds, send the orchestrator a final `finish` message with the status and absolute path to the log. If the write fails, report the error and actual state to the orchestrator.
